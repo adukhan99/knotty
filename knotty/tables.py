@@ -177,10 +177,14 @@ def lookup_named_knot(name: str, prefer: str = "dt") -> KnotDescriptor:
     # Try optional spherogram
     try:
         import spherogram  # type: ignore[import-not-found]
-        link = spherogram.Link(norm)
-        return PDCode(tuple(tuple(int(x) for x in c) for c in link.PD_code()))
-    except Exception:
-        pass
+    except ImportError:
+        spherogram = None
+    if spherogram is not None:
+        try:
+            link = spherogram.Link(norm)
+            return PDCode(tuple(tuple(int(x) for x in c) for c in link.PD_code()))
+        except (ValueError, KeyError, RuntimeError):
+            pass
 
     raise KnotDescriptorError(
         f"Knot '{name}' is not in the built-in 0-8 crossing table. "

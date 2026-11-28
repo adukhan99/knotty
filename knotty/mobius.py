@@ -135,9 +135,38 @@ def mobius_energy_and_grad(points: np.ndarray) -> Tuple[float, np.ndarray]:
 
 
 def mobius_energy(points: np.ndarray) -> float:
-    """Compute the discrete Mobius energy of a closed 3D polygon ``(N, 3)``."""
-    e, _ = mobius_energy_and_grad(points)
-    return e
+    """Compute the discrete Mobius energy of a closed 3D polygon ``(N, 3)`` (energy-only)."""
+    P = np.asarray(points, dtype=np.float64)
+    n = len(P)
+    if n < 4:
+        raise ValueError(f"Closed polygon needs at least 4 vertices, got {n}.")
+
+    P_next = np.roll(P, -1, axis=0)
+    ell = np.linalg.norm(P_next - P, axis=1)
+    if np.any(ell <= 1e-14):
+        return float("inf")
+
+    mids = 0.5 * (P + P_next)
+    L = float(np.sum(ell))
+
+    cum_start = np.empty(n, dtype=np.float64)
+    cum_start[0] = 0.0
+    np.cumsum(ell[:-1], out=cum_start[1:])
+    s = cum_start + 0.5 * ell
+
+    diff = mids[:, None, :] - mids[None, :, :]
+    r2 = np.sum(diff * diff, axis=2)
+    np.fill_diagonal(r2, 1.0)
+    if np.any(r2 <= 1e-24):
+        return float("inf")
+
+    delta_fwd = np.mod(s[None, :] - s[:, None], L)
+    d_geo = np.minimum(delta_fwd, L - delta_fwd)
+    np.fill_diagonal(d_geo, 1.0)
+
+    W = (1.0 / r2) - (1.0 / (d_geo * d_geo))
+    np.fill_diagonal(W, 0.0)
+    return float(np.sum(W * (ell[:, None] * ell[None, :])))
 
 
 def bending_energy_and_grad(points: np.ndarray) -> Tuple[float, np.ndarray]:
@@ -240,23 +269,34 @@ def _regularization_energy_and_grad(
 # Continuous 3D segment-segment collision check (topology-preservation guard)
 # ---------------------------------------------------------------------------
 
-def _segment_segment_distance_sq(
-    a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray
+def _segment_segment_distance_sq_scalar(
+    a0x: float, a0y: float, a0z: float,
+    a1x: float, a1y: float, a1z: float,
+    b0x: float, b0y: float, b0z: float,
+    b1x: float, b1y: float, b1z: float,
 ) -> float:
-    """Exact squared Euclidean distance between two 3D line segments [a0, a1] and [b0, b1]."""
-    u = a1 - a0
-    v = b1 - b0
-    w = a0 - b0
-    a = float(np.dot(u, u))
-    b = float(np.dot(u, v))
-    c = float(np.dot(v, v))
-    d = float(np.dot(u, w))
-    e = float(np.dot(v, w))
+    """Exact squared Euclidean distance between two 3D line segments using plain floats."""
+    ux, uy, uz = a1x - a0x, a1y - a0y, a1z - a0z
+    vx, vy, vz = b1x - b0x, b1y - b0y, b1z - b0z
+    wx, wy, wz = a0x - b0x, a0y - b0y, a0z - b0z
+
+    a = ux * ux + uy * uy + uz * uz
+    b = ux * vx + uy * vy + uz * vz
+    c = vx * vx + vy * vy + vz * vz
+    d = ux * wx + uy * wy + uz * wz
+    e = vx * wx + vy * wy + vz * wz
     D = a * c - b * b
 
     if D < 1e-18:
         sc = 0.0
-        tc = np.clip(e / c, 0.0, 1.0) if c > 1e-18 else 0.0
+        if c > 1e-18:
+            tc = e / c
+            if tc < 0.0:
+                tc = 0.0
+            elif tc > 1.0:
+                tc = 1.0
+        else:
+            tc = 0.0
     else:
         sN = b * e - c * d
         tN = a * e - b * d
@@ -291,11 +331,17 @@ def _segment_segment_distance_sq(
         sc = 0.0 if abs(sN) < 1e-18 else sN / sD
         tc = 0.0 if abs(tN) < 1e-18 else tN / tD
 
-    dP = w + sc * u - tc * v
-    return float(np.dot(dP, dP))
+    dx = wx + sc * ux - tc * vx
+    dy = wy + sc * uy - tc * vy
+    dz = wz + sc * uz - tc * vz
+    return dx * dx + dy * dy + dz * dz
 
 
-def _continuous_edge_pair_crosses(
+def _check_coplanar_pair_roots(
+    k3: float,
+    k2: float,
+    k1: float,
+    k0: float,
     p0: np.ndarray,
     p1: np.ndarray,
     q0: np.ndarray,
@@ -305,44 +351,61 @@ def _continuous_edge_pair_crosses(
     dq0: np.ndarray,
     dq1: np.ndarray,
 ) -> bool:
-    """Exact cubic root test for whether linearly moving 3D segments [p0+t*dp0, p1+t*dp1]
-    and [q0+t*dq0, q1+t*dq1] intersect for any ``t in [0, 1]``.
-    """
-    # Solve det(A(t), B(t), C(t)) == 0 where:
-    # A(t) = (p1 - p0) + t*(dp1 - dp0)
-    # B(t) = (q1 - q0) + t*(dq1 - dq0)
-    # C(t) = (q0 - p0) + t*(dq0 - dp0)
-    a0, a1 = p1 - p0, dp1 - dp0
-    b0, b1 = q1 - q0, dq1 - dq0
-    c0, c1 = q0 - p0, dq0 - dp0
+    """Solve coplanarity cubic ``k3*t^3 + k2*t^2 + k1*t + k0 = 0`` on ``[0, 1]`` and test segment hit."""
+    p0x, p0y, p0z = float(p0[0]), float(p0[1]), float(p0[2])
+    p1x, p1y, p1z = float(p1[0]), float(p1[1]), float(p1[2])
+    q0x, q0y, q0z = float(q0[0]), float(q0[1]), float(q0[2])
+    q1x, q1y, q1z = float(q1[0]), float(q1[1]), float(q1[2])
+    dp0x, dp0y, dp0z = float(dp0[0]), float(dp0[1]), float(dp0[2])
+    dp1x, dp1y, dp1z = float(dp1[0]), float(dp1[1]), float(dp1[2])
+    dq0x, dq0y, dq0z = float(dq0[0]), float(dq0[1]), float(dq0[2])
+    dq1x, dq1y, dq1z = float(dq1[0]), float(dq1[1]), float(dq1[2])
 
-    # Cubic polynomial f(t) = k3*t^3 + k2*t^2 + k1*t + k0
-    def triple(u: np.ndarray, v: np.ndarray, w: np.ndarray) -> float:
-        return float(np.dot(u, np.cross(v, w)))
+    def hits_at(t: float, tol2: float) -> bool:
+        return (
+            _segment_segment_distance_sq_scalar(
+                p0x + t * dp0x, p0y + t * dp0y, p0z + t * dp0z,
+                p1x + t * dp1x, p1y + t * dp1y, p1z + t * dp1z,
+                q0x + t * dq0x, q0y + t * dq0y, q0z + t * dq0z,
+                q1x + t * dq1x, q1y + t * dq1y, q1z + t * dq1z,
+            )
+            < tol2
+        )
 
-    k0 = triple(a0, b0, c0)
-    k1 = triple(a1, b0, c0) + triple(a0, b1, c0) + triple(a0, b0, c1)
-    k2 = triple(a1, b1, c0) + triple(a1, b0, c1) + triple(a0, b1, c1)
-    k3 = triple(a1, b1, c1)
+    coeffs = (k3, k2, k1, k0)
+    first_nz = -1
+    for idx, val in enumerate(coeffs):
+        if abs(val) > 1e-14:
+            first_nz = idx
+            break
 
-    coeffs = np.array([k3, k2, k1, k0], dtype=np.float64)
-    # Strip leading near-zeros
-    nz = np.flatnonzero(np.abs(coeffs) > 1e-14)
-    if len(nz) == 0:
-        # Coplanar throughout; check distance at endpoints & midpoint
-        for t in (0.0, 0.5, 1.0):
-            if _segment_segment_distance_sq(p0 + t * dp0, p1 + t * dp1, q0 + t * dq0, q1 + t * dq1) < 1e-14:
+    if first_nz == -1:
+        return hits_at(0.0, 1e-14) or hits_at(0.5, 1e-14) or hits_at(1.0, 1e-14)
+
+    deg = 3 - first_nz
+    if deg == 0:
+        return False
+    if deg == 1:
+        t = -coeffs[3] / coeffs[2]
+        if -1e-6 <= t <= 1.0 + 1e-6:
+            return hits_at(min(max(t, 0.0), 1.0), 1e-12)
+        return False
+    if deg == 2:
+        a, b, c = coeffs[1], coeffs[2], coeffs[3]
+        disc = b * b - 4.0 * a * c
+        if disc < -1e-12:
+            return False
+        s_disc = float(np.sqrt(max(disc, 0.0)))
+        for t in ((-b - s_disc) / (2.0 * a), (-b + s_disc) / (2.0 * a)):
+            if -1e-6 <= t <= 1.0 + 1e-6 and hits_at(min(max(t, 0.0), 1.0), 1e-12):
                 return True
         return False
 
-    roots = np.roots(coeffs[nz[0]:])
+    roots = np.roots(coeffs)
     for r in roots:
         if abs(r.imag) < 1e-7 and -1e-6 <= r.real <= 1.0 + 1e-6:
-            t = float(np.clip(r.real, 0.0, 1.0))
-            d2 = _segment_segment_distance_sq(
-                p0 + t * dp0, p1 + t * dp1, q0 + t * dq0, q1 + t * dq1
-            )
-            if d2 < 1e-12:
+            t = min(max(float(r.real), 0.0), 1.0)
+            if hits_at(t, 1e-12):
                 return True
     return False
 
@@ -350,28 +413,75 @@ def _continuous_edge_pair_crosses(
 def step_causes_strand_crossing(P_old: np.ndarray, P_new: np.ndarray) -> bool:
     """Return True if linearly interpolating ``P_old -> P_new`` causes any two
     non-adjacent polygon edges to intersect in 3D space.
+
+    Vectorizes the coplanarity cubic coefficients and uses the Bernstein control
+    polygon convex-hull test to prune >99% of non-intersecting pairs in one pass.
     """
     n = len(P_old)
     dP = P_new - P_old
+    P_old_next = np.roll(P_old, -1, axis=0)
+    dP_next = np.roll(dP, -1, axis=0)
+
     max_v_disp = np.linalg.norm(dP, axis=1)
     edge_disp = np.maximum(max_v_disp, np.roll(max_v_disp, -1))
 
-    # Fast bounding filter via edge midpoints + half-lengths + displacements
-    mids = 0.5 * (P_old + np.roll(P_old, -1, axis=0))
-    half_len = 0.5 * np.linalg.norm(np.roll(P_old, -1, axis=0) - P_old, axis=1)
+    # Fast bounding-sphere filter via BLAS Gram matrix (avoids allocating N x N x 3 tensor)
+    mids = 0.5 * (P_old + P_old_next)
+    half_len = 0.5 * np.linalg.norm(P_old_next - P_old, axis=1)
     reach = half_len + edge_disp
 
-    dist_mat = np.linalg.norm(mids[:, None, :] - mids[None, :, :], axis=2)
-    reach_sum = reach[:, None] + reach[None, :]
+    m2 = np.sum(mids * mids, axis=1)
+    dist_sq = m2[:, None] + m2[None, :] - 2.0 * (mids @ mids.T)
+    reach_sum = reach[:, None] + reach[None, :] + 1e-10
 
-    # Check only upper-triangular non-adjacent pairs (cyclic distance >= 2)
-    i_idx, j_idx = np.where(np.triu(dist_mat <= reach_sum + 1e-10, k=2))
-    for i, j in zip(i_idx, j_idx):
-        if i == 0 and j == n - 1:
-            continue
+    mask = np.triu(dist_sq <= reach_sum * reach_sum, k=2)
+    mask[0, n - 1] = False
+    i_idx, j_idx = np.where(mask)
+    if len(i_idx) == 0:
+        return False
+
+    # Batched cubic coplanarity coefficients for all candidate pairs simultaneously:
+    # A(t) = a0 + t*a1, B(t) = b0 + t*b1, C(t) = c0 + t*c1
+    a0 = P_old_next[i_idx] - P_old[i_idx]
+    a1 = dP_next[i_idx] - dP[i_idx]
+    b0 = P_old_next[j_idx] - P_old[j_idx]
+    b1 = dP_next[j_idx] - dP[j_idx]
+    c0 = P_old[j_idx] - P_old[i_idx]
+    c1 = dP[j_idx] - dP[i_idx]
+
+    b0_x_c0 = np.cross(b0, c0)
+    b1_x_c0 = np.cross(b1, c0)
+    b0_x_c1 = np.cross(b0, c1)
+    b1_x_c1 = np.cross(b1, c1)
+
+    k0 = np.einsum("ij,ij->i", a0, b0_x_c0)
+    k1 = (
+        np.einsum("ij,ij->i", a1, b0_x_c0)
+        + np.einsum("ij,ij->i", a0, b1_x_c0 + b0_x_c1)
+    )
+    k2 = (
+        np.einsum("ij,ij->i", a1, b1_x_c0 + b0_x_c1)
+        + np.einsum("ij,ij->i", a0, b1_x_c1)
+    )
+    k3 = np.einsum("ij,ij->i", a1, b1_x_c1)
+
+    # Bernstein convex-hull filter on t in [0, 1]:
+    # f(t) cannot vanish on [0, 1] if all four Bernstein coefficients have the same strict sign.
+    bern0 = k0
+    bern1 = k0 + (1.0 / 3.0) * k1
+    bern2 = k0 + (2.0 / 3.0) * k1 + (1.0 / 3.0) * k2
+    bern3 = k0 + k1 + k2 + k3
+    b_min = np.minimum(np.minimum(bern0, bern1), np.minimum(bern2, bern3))
+    b_max = np.maximum(np.maximum(bern0, bern1), np.maximum(bern2, bern3))
+
+    may_cross = np.flatnonzero((b_min <= 1e-12) & (b_max >= -1e-12))
+    for idx in may_cross:
+        i = int(i_idx[idx])
+        j = int(j_idx[idx])
         i1 = (i + 1) % n
         j1 = (j + 1) % n
-        if _continuous_edge_pair_crosses(
+        if _check_coplanar_pair_roots(
+            float(k3[idx]), float(k2[idx]), float(k1[idx]), float(k0[idx]),
             P_old[i], P_old[i1], P_old[j], P_old[j1],
             dP[i], dP[i1], dP[j], dP[j1],
         ):
@@ -395,7 +505,7 @@ class MinimizationResult:
     energy_history: List[float] = field(default_factory=list)
     n_iterations: int = 0
     converged: bool = False
-    topology_preserved: bool = True
+    collision_free: Optional[bool] = None
     message: str = ""
 
 
@@ -517,12 +627,20 @@ def minimize_mobius(
 
     if mode == "bezier":
         x_cur = init_curve.bspline_control_points.copy()
-        eval_fn = lambda X: A @ X
-        pullback_fn = lambda gP: A.T @ gP
+
+        def eval_fn(X: np.ndarray) -> np.ndarray:
+            return A @ X
+
+        def pullback_fn(gP: np.ndarray) -> np.ndarray:
+            return A.T @ gP
     else:
         x_cur = P_eval_init.copy()
-        eval_fn = lambda X: X
-        pullback_fn = lambda gP: gP
+
+        def eval_fn(X: np.ndarray) -> np.ndarray:
+            return X
+
+        def pullback_fn(gP: np.ndarray) -> np.ndarray:
+            return gP
 
     def run_stage(
         x_start: np.ndarray,
@@ -582,7 +700,7 @@ def minimize_mobius(
             if trust_scale < 1.0:
                 e_lens = np.linalg.norm(np.roll(P_best, -1, axis=0) - P_best, axis=1)
                 box_r = trust_scale * max(float(np.mean(e_lens)) * 1.5, 0.05)
-                bounds = list(zip(x0_flat - box_r, x0_flat + box_r))
+                bounds = list(zip(x0_flat - box_r, x0_flat + box_r, strict=True))
 
             try:
                 res = scipy_minimize(
@@ -602,7 +720,7 @@ def minimize_mobius(
 
                 # Check if genuinely converged (not just clipped by temporary trust box)
                 if bounds is not None and float(np.max(np.abs(res.x - x0_flat))) >= 0.98 * box_r:
-                    trust_scale = min(1.0, trust_scale * 2.0)
+                    trust_scale = min(1.0, trust_scale * 1.25)
                     continue
 
                 converged = bool(res.success)
@@ -665,6 +783,11 @@ def minimize_mobius(
         final_curve = ClosedBezierCurve(x_opt)
     else:
         final_curve = ClosedBezierCurve.from_polygon(P_final, n_segments=m, interpolate=True)
+        # Guard against interpolating-spline overshoot passing one strand across another
+        if check_collisions:
+            P_refit = final_curve.sample(len(P_final), uniform_arclength=False, closed_endpoint=False)
+            if step_causes_strand_crossing(P_final, P_refit):
+                final_curve = ClosedBezierCurve.from_polygon(P_final, n_segments=m, interpolate=False)
 
     return MinimizationResult(
         curve=final_curve,
@@ -675,6 +798,6 @@ def minimize_mobius(
         energy_history=energy_history,
         n_iterations=nit_total,
         converged=converged,
-        topology_preserved=True,
+        collision_free=True if check_collisions else None,
         message=msg,
     )

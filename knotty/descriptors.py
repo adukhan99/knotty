@@ -19,7 +19,7 @@ import ast
 import math
 import re
 from dataclasses import dataclass
-from typing import Sequence, Tuple, Union
+from typing import Tuple, Union
 
 
 class KnotDescriptorError(ValueError):

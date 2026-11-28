@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_list = sub.add_parser("list", help="List built-in prime knots (0-8 crossings).")
+    sub.add_parser("list", help="List built-in prime knots (0-8 crossings).")
 
     p_gen = sub.add_parser("generate", help="Generate and Mobius-minimize a knot.")
     p_gen.add_argument("descriptor", help="Knot descriptor (e.g. '4_1', '3_1 # -3_1', 'T(3,5)', 'DT: [4,8,10,2,6]').")

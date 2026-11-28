@@ -22,7 +22,7 @@ from knotty.invariants import (
     alexander_polynomial_from_polygon,
     format_alexander_polynomial,
 )
-from knotty.planar import braid_to_pd, descriptor_to_pd, dt_to_pd, gauss_to_pd, mirror_pd
+from knotty.planar import descriptor_to_pd, dt_to_pd, gauss_to_pd, mirror_pd
 from knotty.tables import BUILTIN_TABLE
 
 

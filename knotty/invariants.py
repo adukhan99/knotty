@@ -84,7 +84,8 @@ def _poly_exact_div(num: Poly, den: Poly) -> Poly:
         coeff = rem[i + dd]
         if coeff == 0:
             continue
-        assert coeff % lc == 0, f"Non-exact polynomial division in Bareiss step: {coeff} % {lc}"
+        if coeff % lc != 0:
+            raise ArithmeticError(f"Non-exact polynomial division in Bareiss step: {coeff} % {lc}")
         q = coeff // lc
         quot[i] = q
         for j in range(dd + 1):
@@ -208,7 +209,8 @@ def alexander_polynomial_from_pd(crossings: Sequence[Crossing]) -> Poly:
         if e in under_start_edges:
             cur_arc += 1
         edge_to_arc[e] = cur_arc
-    assert cur_arc + 1 == n
+    if cur_arc + 1 != n:
+        raise ValueError(f"Expected {n} over-arcs in canonical PD code, found {cur_arc + 1}.")
 
     if n <= 1:
         return (1,)
@@ -385,7 +387,6 @@ def polygon_to_pd(
     P = np.asarray(points, dtype=np.float64)
     if len(P) >= 2 and np.linalg.norm(P[-1] - P[0]) < 1e-10:
         P = P[:-1]
-    n = len(P)
 
     # Candidate viewing directions: user-specified first, then z-axis, then deterministic generic directions
     candidates: List[np.ndarray] = []
@@ -453,12 +454,19 @@ def _try_project_to_pd(P: np.ndarray, view_dir: np.ndarray) -> Optional[Tuple[Cr
             if xmax[i] < xmin[j] or xmax[j] < xmin[i] or ymax[i] < ymin[j] or ymax[j] < ymin[i]:
                 continue
             djx, djy = dxy[j, 0], dxy[j, 1]
-            denom = dix * djy - diy * djx
-            if abs(denom) < 1e-12:
-                # Parallel/collinear check
-                continue
             rx = xy[j, 0] - xi
             ry = xy[j, 1] - yi
+            denom = dix * djy - diy * djx
+            if abs(denom) < 1e-12:
+                # Reject degenerate collinear overlapping projections so another view is tried
+                seg_i_len2 = dix * dix + diy * diy
+                if seg_i_len2 > 1e-24 and abs(rx * diy - ry * dix) < 1e-9 * np.sqrt(seg_i_len2):
+                    # Project endpoints of segment j onto segment i's parameter line
+                    t0 = (rx * dix + ry * diy) / seg_i_len2
+                    t1 = ((rx + djx) * dix + (ry + djy) * diy) / seg_i_len2
+                    if max(t0, t1) >= -eps_end and min(t0, t1) <= 1.0 + eps_end:
+                        return None
+                continue
             s = (rx * djy - ry * djx) / denom
             t = (rx * diy - ry * dix) / denom
             if -eps_end <= s <= 1.0 + eps_end and -eps_end <= t <= 1.0 + eps_end:
@@ -478,7 +486,7 @@ def _try_project_to_pd(P: np.ndarray, view_dir: np.ndarray) -> Optional[Tuple[Cr
     # Order all 2*nc crossing visits around the knot by (seg_idx, param)
     # Each crossing k has two visits: one on segment i at param s, one on segment j at param t
     visits: List[Tuple[int, float, int, bool]] = []  # (seg, param, crossing_idx, is_over)
-    for k, (i, s, j, t, dz_ij, denom) in enumerate(crossings_raw):
+    for k, (i, s, j, t, dz_ij, _denom) in enumerate(crossings_raw):
         i_over = dz_ij > 0.0
         visits.append((i, s, k, i_over))
         visits.append((j, t, k, not i_over))
@@ -503,7 +511,7 @@ def _try_project_to_pd(P: np.ndarray, view_dir: np.ndarray) -> Optional[Tuple[Cr
             under_edges[k] = (e_in, e_out)
 
     pd_list: List[Crossing] = []
-    for k, (i, s, j, t, dz_ij, denom) in enumerate(crossings_raw):
+    for k, (_i, _s, _j, _t, dz_ij, denom) in enumerate(crossings_raw):
         u_in, u_out = under_edges[k]  # type: ignore[misc]
         o_in, o_out = over_edges[k]   # type: ignore[misc]
         # Compute right-handedness of (over_dir x under_dir) in 2D:
@@ -511,16 +519,9 @@ def _try_project_to_pd(P: np.ndarray, view_dir: np.ndarray) -> Optional[Tuple[Cr
         # If i is over (dz_ij > 0): cross(over, under) = denom.
         # If j is over (dz_ij < 0): cross(over, under) = -denom.
         over_cross_under = denom if dz_ij > 0.0 else -denom
-        # In CCW order around crossing starting at incoming under-strand (u_in):
-        # If over_cross_under > 0 (positive crossing):
-        #   over crosses from LEFT to RIGHT? Wait: check!
-        #   Under = (0, 1) (S->N), Over = (1, 0) (W->E):
-        #   over x under = (1, 0) x (0, 1) = +1 > 0!
-        #   CCW starting at S (u_in): S (u_in) -> E (o_out) -> N (u_out) -> W (o_in)!
-        # If over_cross_under < 0 (negative crossing):
-        #   Under = (0, 1) (S->N), Over = (-1, 0) (E->W):
-        #   over x under = (-1, 0) x (0, 1) = -1 < 0!
-        #   CCW starting at S (u_in): S (u_in) -> E (o_in) -> N (u_out) -> W (o_out)!
+        # CCW order around crossing starting at incoming under-strand (u_in):
+        # Positive crossing (over x under > 0): (u_in, o_out, u_out, o_in).
+        # Negative crossing (over x under < 0): (u_in, o_in, u_out, o_out).
         if over_cross_under > 0.0:
             pd_list.append((u_in, o_out, u_out, o_in))
         else:

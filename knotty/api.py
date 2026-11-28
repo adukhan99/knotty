@@ -15,7 +15,6 @@ from .invariants import (
     alexander_polynomial_from_polygon,
     format_alexander_polynomial,
     gauss_writhe,
-    min_nonlocal_distance,
     ropelength_estimate,
 )
 from .mdna_bridge import build_mdna_nucleic, physical_clearance_nm, recommend_n_bp
@@ -240,11 +239,17 @@ def generate(
         hist = [e0]
         min_res = None
 
-    final_alex = alexander_polynomial_from_polygon(final_pts) if verify_topology else None
+    # Verify topology on a faithful dense sample of the exported Bezier curve
+    curve_eval = curve.sample(
+        n_points=max(len(final_pts), 4 * curve.n_segments),
+        uniform_arclength=True,
+        closed_endpoint=False,
+    )
+    final_alex = alexander_polynomial_from_polygon(curve_eval) if verify_topology else None
     topo_ok = (init_alex == final_alex) if verify_topology else None
 
-    wr = gauss_writhe(final_pts)
-    rl = ropelength_estimate(final_pts)
+    wr = gauss_writhe(curve_eval)
+    rl = ropelength_estimate(curve_eval)
 
     return KnotResult(
         descriptor=desc,

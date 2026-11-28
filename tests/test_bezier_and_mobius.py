@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 
 import knotty
-from knotty.bezier import ClosedBezierCurve, periodic_bspline_eval_matrix
+from knotty.bezier import ClosedBezierCurve
 from knotty.embed import embed_descriptor, embed_unknot
+from knotty.invariants import _try_project_to_pd
 from knotty.mobius import (
     bending_energy_and_grad,
-    minimize_mobius,
     mobius_energy,
     mobius_energy_and_grad,
     step_causes_strand_crossing,
@@ -59,6 +59,22 @@ class TestExactGradientsAndPhysics:
 
         rel_err = np.linalg.norm(G_ana - G_fd) / np.linalg.norm(G_fd)
         assert rel_err < 1e-7, f"Mobius analytic gradient mismatch: rel_err={rel_err:.2e}"
+        # Energy-only helper must match energy-and-grad exactly
+        assert abs(mobius_energy(pts) - E0) < 1e-12
+
+    def test_collinear_overlapping_projection_rejected(self):
+        # Two non-adjacent segments overlap collinearly when projected along z
+        poly = np.array([
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.5],
+            [1.5, 0.0, 1.0],
+            [-0.5, 0.0, 1.0],
+            [-0.5, -1.0, 0.5],
+        ])
+        assert _try_project_to_pd(poly, np.array([0.0, 0.0, 1.0])) is None
+        # Non-degenerate fallback direction still succeeds
+        assert knotty.alexander_polynomial_from_polygon(poly) == (1,)
 
     def test_bending_gradient_matches_finite_differences(self):
         rng = np.random.default_rng(456)
@@ -150,4 +166,10 @@ class TestMobiusMinimization:
     def test_polygon_mode_also_works(self):
         res = knotty.generate("3_1", minimize=True, mode="polygon", max_iter=150)
         assert res.topology_verified is True
+        assert res.minimization is not None and res.minimization.collision_free is True
         assert res.final_energy < res.initial_energy
+
+    def test_collision_free_flag_reflects_check_collisions(self):
+        res = knotty.generate("3_1", minimize=True, check_collisions=False, max_iter=80)
+        assert res.minimization is not None and res.minimization.collision_free is None
+        assert res.topology_verified is True

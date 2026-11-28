@@ -233,7 +233,8 @@ def connected_sum_pd(pd1: Sequence[Crossing], pd2: Sequence[Crossing]) -> Tuple[
             for p in (2, over_out_port):
                 if cr[p] == 1:
                     out_pos = (ci, p)
-        assert in_pos is not None and out_pos is not None
+        if in_pos is None or out_pos is None:
+            raise KnotDescriptorError("Canonical PD code is missing incoming or outgoing occurrence of edge 1.")
         return out_pos, in_pos
 
     out1, in1 = _find_edge1_ends(c1, m1)
@@ -462,7 +463,8 @@ def _realize_gauss_shadow_to_pd(
     for (c, pt), e in port_edge.items():
         edge_to_ports[e].append((c, pt))
     for e in range(m):
-        assert len(edge_to_ports[e]) == 2
+        if len(edge_to_ports[e]) != 2:
+            raise KnotDescriptorError(f"Edge {e} has {len(edge_to_ports[e])} endpoints, expected 2.")
         edge_endpoints.append((edge_to_ports[e][0], edge_to_ports[e][1]))
 
     def ccw_order(c: int, eps: int) -> Tuple[int, int, int, int]:
@@ -503,36 +505,18 @@ def _realize_gauss_shadow_to_pd(
     # e_out leaving via port p_out) define a CORNER (c, p_in, p_out) belonging to that face.
     # Which unembedded ports of c lie inside that corner?
     # - If c has 2 embedded ports {p_in, p_out} on the SAME strand (opposite ports: {0,1} or {2,3}):
-    #     - If eps[c] is NOT fixed: EITHER of the two transverse stubs {2,3} (or {0,1})
-    #       can sit in this corner; choosing one fixes eps[c] and places the other in the
-    #       opposite corner!
-    #     - If eps[c] IS fixed: the exact single port lying CCW between p_out and p_in
-    #       (walking CW from p_in to p_out, wait: let's be exact!) sits in this corner!
+    #     - If eps[c] is NOT fixed: either transverse stub can sit in this corner, fixing eps[c].
+    #     - If eps[c] IS fixed: the single port lying CCW between p_out and p_in sits in this corner.
     # - If c has 2 embedded ports on DIFFERENT strands (adjacent ports, 90°/270° corner):
-    #     - eps[c] is IMMEDIATELY fixed! One corner holds 0 unembedded ports, the other holds 2.
-    # - If c has 3 embedded ports: eps[c] is fixed, 1 corner holds the 1 unembedded port.
+    #     - eps[c] is immediately fixed; one corner holds 0 unembedded ports, the other holds 2.
+    # - If c has 3 embedded ports: eps[c] is fixed, 1 corner holds the remaining unembedded port.
     # - If c has 4 embedded ports: 0 unembedded ports.
 
     def ports_in_corner(c: int, p_in: int, p_out: int, eps_val: int) -> List[int]:
-        """Return unembedded-eligible ports strictly inside the wedge on the LEFT of (p_in -> c -> p_out).
+        """Return ports strictly inside the wedge on the LEFT of directed walk (p_in -> c -> p_out).
 
-        In a planar map with the face on the LEFT of directed edges:
-        Walking along the face boundary arrives at c via port p_in and leaves via port p_out.
-        Standing at c facing outward along p_in, the face lies to the RIGHT of p_in (i.e. CW from p_in)
-        and to the LEFT of p_out (i.e. CCW from p_out)!
-        Wait: check on a CCW triangle (0 -> 1 -> 2 -> 0) enclosing face F on the LEFT:
-        At vertex 1: incoming edge from 0 arrives along port p_in (pointing toward 0, SW).
-        Outgoing edge to 2 leaves along port p_out (pointing toward 2, NW).
-        Face F (interior of triangle) lies to the LEFT of (0->1) and LEFT of (1->2),
-        which is WEST — i.e., going CCW from p_out (NW) to p_in (SW) goes through WEST (interior)!
-        Wait: check! NW -> W -> SW IS counter-clockwise!!
-        Let's double-check with coordinates!
-        v0 = (0, 0), v1 = (1, 0), v2 = (0, 1). Face F is interior (x>0, y>0, x+y<1), on LEFT of 0->1->2->0.
-        At v1 = (1, 0):
-          p_in points toward v0 = (-1, 0) (angle 180 deg).
-          p_out points toward v2 = (-1, 1) (angle 135 deg).
-        Interior of triangle at v1 is angles in (135 deg, 180 deg) — strictly CCW from p_out to p_in!!
-        YES!! Angles going CCW from p_out to p_in lie INSIDE the face on the LEFT!
+        In a planar map with the face on the left of each directed boundary edge,
+        the interior of the corner at ``c`` spans strictly CCW from ``p_out`` to ``p_in``.
         """
         order = ccw_order(c, eps_val)
         i_out = order.index(p_out)
@@ -582,13 +566,8 @@ def _realize_gauss_shadow_to_pd(
         rev_face.append(twin_of(he))
     rev_face.reverse()
 
-    # Determine forced eps at best_c:
-    # Along fwd_face, we arrive at best_c via twin_of(fwd_face[-1]) and leave via fwd_face[0].
-    # At best_c, those two ports are on DIFFERENT strands (one is out, one is in of the other visit!).
-    # Wait: if best_len == 1 (a self-loop / R1 curl!), best_c has p_in and p_out on different strands too!
-    # The interior face (fwd_face) is the 90° corner containing 0 unembedded ports;
-    # the exterior face (rev_face) is the 270° corner containing BOTH unembedded ports!
-    # Choose eps[best_c] so ports_in_corner(best_c, p_in_fwd, p_out_fwd, eps) == []!
+    # Fix eps[best_c] so the interior face (fwd_face) spans the 90° corner (0 unembedded ports)
+    # and the exterior face (rev_face) spans the 270° corner (both unembedded ports).
     p_out_0 = fwd_face[0][1]
     p_in_0 = twin_of(fwd_face[-1])[1]
     init_eps: Dict[int, int] = dict(forced_eps) if forced_eps else {}
@@ -614,7 +593,8 @@ def _realize_gauss_shadow_to_pd(
             he_next = face[idx]
             v, p_in = twin_of(he_prev)
             v2, p_out = he_next
-            assert v == v2
+            if v != v2:
+                raise RuntimeError(f"Disconnected face boundary between vertices {v} and {v2}.")
             corners.append((idx, v, p_in, p_out))
         return corners
 
@@ -687,9 +667,6 @@ def _realize_gauss_shadow_to_pd(
         b_edges: Set[int], start_stub: Tuple[int, int], target_stubs: Set[Tuple[int, int]]
     ) -> List[Tuple[int, int]]:
         """BFS for a simple path of directed half-edges in bridge from start_stub to any target_stub."""
-        # Each step moves along an edge in b_edges.
-        # State: (current_vertex, incoming_port_at_current_vertex)
-        start_e = port_edge[start_stub]
         t0 = twin_of(start_stub)
         if t0 in target_stubs:
             return [start_stub]
@@ -804,7 +781,7 @@ def _realize_gauss_shadow_to_pd(
         best_b_idx = -1
         best_options: List[Tuple[int, Dict[int, int], Dict[Tuple[int, int], int]]] = []
 
-        for b_idx, (b_edges, attachments) in enumerate(bridges):
+        for b_idx, (_b_edges, attachments) in enumerate(bridges):
             opts = []
             for f_idx, face in enumerate(faces):
                 res = check_and_fix_eps_for_face(face, attachments, eps_map, emb_ports)
@@ -819,57 +796,32 @@ def _realize_gauss_shadow_to_pd(
                     break
 
         b_edges, attachments = bridges[best_b_idx]
-        # Pick two distinct attachment stubs to connect with a path
         s_start = attachments[0]
         target_set = set(attachments[1:])
         path = find_path_in_bridge(b_edges, s_start, target_set)
         s_end = twin_of(path[-1])
-
-        # Also check if any interior vertex on path made a 90° corner turn (which fixes eps at that vertex!)
-        path_interior_eps: Dict[int, int] = {}
-        for k in range(len(path) - 1):
-            v, p_in = twin_of(path[k])
-            v2, p_out = path[k + 1]
-            assert v == v2
-            # If p_in and p_out are on different strands, eps[v] is constrained only once we know which side is 90°
-            # Wait: along a bridge path inside face f, both sides of the path are in f, so an interior
-            # 90° turn has BOTH choices (+1 puts the other 2 stubs on the left, -1 puts them on the right).
-            # We do NOT prematurely constrain interior vertices here unless forced_eps specifies them.
-            _ = (v, p_in, p_out)
 
         path_edges = {port_edge[he] for he in path}
         rev_path = [twin_of(he) for he in reversed(path)]
 
         for f_idx, cand_eps, stub_corner in best_options:
             face = faces[f_idx]
-            L = len(face)
             idx_a = stub_corner[s_start]
             idx_b = stub_corner[s_end]
 
-            # Build the two new faces produced by splitting `face` along `path` from idx_a to idx_b.
-            # Corner idx_a is BEFORE face[idx_a]; corner idx_b is BEFORE face[idx_b].
-            # Careful when idx_a == idx_b (both stubs sit in the SAME 270° corner of the same vertex!):
-            # Order of stubs in that corner determines which split is planar!
+            # Split `face` along `path` from corner idx_a to corner idx_b.
+            # When idx_a == idx_b (both stubs share a 270° corner), CCW order selects the planar split.
             if idx_a == idx_b:
-                # Both stubs are at the same vertex in the same corner; check CCW order around vertex
                 v = s_start[0]
                 _, _, p_in, p_out = get_face_corners(face)[idx_a]
                 in_c = ports_in_corner(v, p_in, p_out, cand_eps[v])
-                # In CCW order from p_out to p_in, the earlier stub is adjacent to face[idx_a],
-                # the later stub is adjacent to face[idx_a - 1].
                 if in_c.index(s_start[1]) < in_c.index(s_end[1]):
-                    # Going from s_start (near face[idx_a]) -> path -> s_end (near face[idx_a-1]):
-                    # Face 1 (loop enclosed by path): path alone! Wait:
-                    # Arriving at s_end goes straight to s_start?
-                    # Check: face[idx_a-1] arrives at p_in, then s_end is next CW from p_in,
-                    # so rev_path leaves via s_end and arrives at s_start, then leaves via face[idx_a]!
                     f1 = list(path)
                     f2 = list(face[idx_a:]) + list(face[:idx_a]) + list(rev_path)
                 else:
                     f1 = list(rev_path)
                     f2 = list(face[idx_a:]) + list(face[:idx_a]) + list(path)
             else:
-                # Extract boundary arc from idx_b to idx_a, and from idx_a to idx_b
                 if idx_a < idx_b:
                     arc_a_to_b = face[idx_a:idx_b]
                     arc_b_to_a = face[idx_b:] + face[:idx_a]
@@ -877,28 +829,14 @@ def _realize_gauss_shadow_to_pd(
                     arc_a_to_b = face[idx_a:] + face[:idx_b]
                     arc_b_to_a = face[idx_b:idx_a]
 
-                # Face 1: path (a -> b) followed by arc_b_to_a (b -> a)
-                # Face 2: rev_path (b -> a) followed by arc_a_to_b (a -> b)
                 f1 = list(path) + list(arc_b_to_a)
                 f2 = list(rev_path) + list(arc_a_to_b)
 
-            # Check if any newly formed interior vertex corner has a 90° turn
-            # Wait: for interior vertices of `path`, if they made a 90° turn (different strands),
-            # we must branch on eps=+1 vs -1? Actually, in `check_and_fix_eps_for_face`,
-            # when that interior vertex later becomes an attachment vertex of another bridge,
-            # `check_and_fix_eps_for_face` will AUTOMATICALLY test both eps=+1 and eps=-1 and
-            # pick the exact one that puts the attaching stub in the right face!
-            # Wait: verify that! For an interior vertex v of path with a 90° turn:
-            # In f1, the corner is (v, p_in, p_out); in f2, the corner is (v, p_out, p_in).
-            # If eps[v]=+1, one of those corners has 2 ports and the other has 0.
-            # If eps[v]=-1, they swap!
-            # So leaving eps[v] unset until a bridge attaches to v lets check_and_fix_eps_for_face
-            # determine eps[v] cleanly — EXCEPT if NO bridge attaches to both stubs (impossible since
-            # both stubs are unembedded and must eventually be attached!).
+            # Interior vertices of `path` remain unset until a subsequent bridge attaches to them,
+            # at which point check_and_fix_eps_for_face selects their unique planar orientation.
             new_faces = faces[:f_idx] + [f1, f2] + faces[f_idx + 1 :]
             new_emb = emb_edges | path_edges
             new_eps = dict(cand_eps)
-            new_eps.update(path_interior_eps)
 
             ans = solve(new_emb, new_faces, new_eps)
             if ans is not None:
@@ -959,7 +897,7 @@ def gauss_to_pd(gauss: GaussCode) -> Tuple[Crossing, ...]:
     forced_eps: Dict[int, int] = {}
     seen_first: Dict[int, Tuple[bool, int]] = {}
 
-    for k, (cid, is_over, sgn) in enumerate(entries):
+    for cid, is_over, sgn in entries:
         c = id_map[cid]
         if c not in seen_first:
             seen_first[c] = (is_over, sgn)

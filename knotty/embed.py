@@ -48,21 +48,7 @@ def embed_torus_knot(knot: TorusKnot, n_points: Optional[int] = None) -> np.ndar
     t = np.linspace(0.0, 2.0 * np.pi, n_points, endpoint=False)
     R = 2.0
     r = 0.85
-    # With (R + r*cos(q*t))*cos(p*t), (R + r*cos(q*t))*sin(p*t), -r*sin(q*t):
-    # Wait: let's check handedness!
-    # For p=2, q=3: at t=0 -> (R+r, 0, 0), velocity is (0, p*(R+r), -r*q).
-    # At outer equator (cos(qt)=+1), strand goes CCW (+y) and DOWN (-z) -> as it wraps
-    # around the torus tube from outside to inside:
-    # Actually let's check writhe explicitly:
-    # Standard right-handed torus knot T(p, q) (p>0, q>0) wraps p times longitudinally (CCW around z)
-    # and q times meridionally with right-hand rule around the core circle -> z = +r*sin(q*t) gives
-    # positive writhe? Let's verify: core tangent is (-sin(pt), cos(pt), 0).
-    # Radial outward is (cos(pt), sin(pt), 0), upward is (0, 0, 1).
-    # (outward) x (upward) = (sin(pt), -cos(pt), 0) = -tangent!
-    # So right-handed twist around tangent rotates outward -> -upward -> -outward -> +upward,
-    # i.e. cos(qt)*outward - sin(qt)*upward!
-    # Wait: let's double-check with the well-known trefoil formula:
-    # x = (2 + cos(3t))*cos(2t), y = (2 + cos(3t))*sin(2t), z = -sin(3t) -> right-handed (+3.5 writhe)!
+    # Right-handed torus parameterization: z = -r*sin(q*t) gives positive writhe for p, q > 0.
     x = (R + r * np.cos(q * t)) * np.cos(p * t)
     y = (R + r * np.cos(q * t)) * np.sin(p * t)
     z = -r * np.sin(q * t)
@@ -97,28 +83,14 @@ def embed_braid(braid: BraidWord, points_per_crossing: int = 8) -> np.ndarray:
     blend = 0.5 * (1.0 - np.cos(np.pi * tau))
     bump = np.sin(np.pi * tau)
 
-    # Check Artin handedness in polar (r, theta, z) where strands run CCW (+theta):
-    # At theta = 0: tangent is +y, outward (+r) is +x, upward is +z.
-    # Strand i is at smaller radius (inner, -x relative to i+1), strand i+1 is at larger radius (outer, +x).
-    # In planar projection looking down from +z onto the xy-plane (with tangent +y):
-    #   strand i (inner) is to the LEFT (-x) of strand i+1 (outer, +x).
-    #   Wait: in our planar braid_to_pd convention (strands left-to-right +x, strand 0 at bottom -y,
-    #   strand m-1 at top +y): rotating +90 deg CCW sends (+x -> +y, -y -> +x)!
-    #   So bottom (-y) maps to +x (OUTER radius!), and top (+y) maps to -x (INNER radius!)!
-    #   Let's verify cross product directly at theta=0 (tangent +y):
-    #     - Inner strand moving outward (+x, +y) vs outer strand moving inward (-x, +y):
-    #     - v_in_to_out = (+1, +1), v_out_to_in = (-1, +1)
-    #     - v_in_to_out x v_out_to_in = (+1)(+1) - (+1)(-1) = +2 > 0 (POSITIVE crossing if in->out is OVER!)
-    #     - v_out_to_in x v_in_to_out = -2 < 0 (NEGATIVE crossing if out->in is OVER!)
-    #   Therefore:
-    #     - Positive generator (+i): inner strand i -> outer i+1 goes OVER (+z), outer i+1 -> inner i goes UNDER (-z)!
-    #     - Negative generator (-i): outer strand i+1 -> inner i goes OVER (+z), inner i -> outer i+1 goes UNDER (-z)!
-    #   Check on 3_1 = [1, 1, 1] (m=2): all 3 crossings have inner->outer OVER => writhe > 0 (right-handed trefoil)!
+    # Artin handedness in polar (r, theta, z) with CCW (+theta) strands:
+    # +i sends inner strand i -> outer i+1 OVER (+z) and outer i+1 -> inner i UNDER (-z),
+    # yielding a positive (+1) crossing; -i reverses over/under for a negative (-1) crossing.
 
     # Build sector lookup: for each sector s and entering strand slot j, record:
     #   (exit_slot, r_samples, z_samples)
     sector_data: List[List[Tuple[int, np.ndarray, np.ndarray]]] = []
-    for s, g in enumerate(gens):
+    for g in gens:
         i = abs(g) - 1
         sgn = 1 if g > 0 else -1
         row: List[Tuple[int, np.ndarray, np.ndarray]] = []
@@ -140,7 +112,7 @@ def embed_braid(braid: BraidWord, points_per_crossing: int = 8) -> np.ndarray:
     # Trace the single closed cycle starting from slot 0 at sector 0
     pts_list: List[np.ndarray] = []
     cur_slot = 0
-    for lap in range(m):
+    for _lap in range(m):
         for s in range(k):
             next_slot, r_vals, z_vals = sector_data[s][cur_slot]
             th_start = 2.0 * np.pi * s / k
@@ -150,7 +122,8 @@ def embed_braid(braid: BraidWord, points_per_crossing: int = 8) -> np.ndarray:
                 np.column_stack([r_vals * np.cos(th_vals), r_vals * np.sin(th_vals), z_vals])
             )
             cur_slot = next_slot
-    assert cur_slot == 0, "Braid did not close into a single component."
+    if cur_slot != 0:
+        raise KnotDescriptorError("Braid did not close into a single component.")
 
     pts = np.vstack(pts_list)
     return _center_and_normalize(pts)

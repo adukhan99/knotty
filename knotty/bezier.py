@@ -15,7 +15,7 @@ This representation is ideal for knot energy optimization and MDNA export:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Optional
 
 import numpy as np
 from scipy.linalg import solve_circulant
