@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "knotty"
+version = "0.1.0"
+description = "Drop-in arbitrary DNA knot generator and Mobius-energy pre-minimizer for MDNA"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+mdna = ["mdna>=0.2.0"]
+tables = ["database-knotinfo"]
+viz = ["matplotlib>=3.7"]
+dev = ["pytest>=7.0", "matplotlib>=3.7"]
+
+[project.scripts]
+knotty = "knotty.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["knotty"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
