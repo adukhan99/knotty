@@ -2,7 +2,7 @@
 
 Drop-in arbitrary DNA knot generator and 3D Möbius-energy pre-minimizer for [MDNA](https://github.com/Heezch/mdna).
 
-Give `knotty` any knot descriptor—Rolfsen/Hoste–Thistlethwaite names, torus knots, Artin braids, PD/DT/Gauss codes, rational/2-bridge notations, mirrors, or connected sums—and it builds a $C^2$ closed cubic Bézier curve in 3D, pre-minimizes it under **O'Hara's Möbius energy**, verifies topological preservation via the exact **Alexander polynomial**, and exports clash-free closed control points or `mdna.Nucleic` circular DNA structures.
+Give `knotty` any knot descriptor—Rolfsen/Hoste–Thistlethwaite names, torus knots, Artin braids, PD/DT/Gauss codes, rational/2-bridge notations, mirrors, or connected sums—and it builds a $C^2$ closed cubic Bézier curve in 3D, pre-minimizes it under **O'Hara's Möbius energy**, verifies topological preservation via the exact **Alexander polynomial**, and exports clash-free closed control points or `mdna.Nucleic` circular DNA structures. Some familiarity with knot theory is assumed to produce more complex assemblies (knotoids, links, and braids).
 
 ## Installation
 
