@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import Any, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 
+from .anchors import AnchorFit, AnchorLike, anchor_curve, as_anchors, recommend_n_bp_for_anchors
 from .bezier import ClosedBezierCurve
 from .descriptors import DescriptorLike, KnotDescriptor, parse_descriptor
 from .embed import embed_descriptor
@@ -39,6 +41,9 @@ class KnotResult:
         writhe: Exact 3D Gauss writhe of the final curve.
         ropelength_proxy: Dimensionless ropelength ``2 * L / d_min`` of the final curve.
         minimization: Underlying :class:`MinimizationResult` (if ``minimize=True``).
+        anchor_fit: Set by :meth:`anchored`. The curve is then in absolute nm
+            coordinates for exactly ``anchor_fit.n_bp`` base pairs, and exports
+            keep that position instead of re-centring.
     """
 
     descriptor: KnotDescriptor
@@ -54,6 +59,7 @@ class KnotResult:
     writhe: float = 0.0
     ropelength_proxy: float = 0.0
     minimization: Optional[MinimizationResult] = None
+    anchor_fit: Optional[AnchorFit] = None
 
     @property
     def bezier_segments(self) -> np.ndarray:
@@ -92,7 +98,16 @@ class KnotResult:
         n_bp: Optional[int] = None,
         target_length_nm: Optional[float] = None,
     ) -> np.ndarray:
-        """Return closed ``(n_points, 3)`` control points ready for ``mdna.make(..., circular=True)``."""
+        """Return closed ``(n_points, 3)`` control points ready for ``mdna.make(..., circular=True)``.
+
+        For an anchored result, the points stay in the anchors' frame and ``pts[0]``
+        is base pair 0; ``n_bp`` must be omitted or equal ``anchor_fit.n_bp``.
+        """
+        if self.anchor_fit is not None:
+            self._check_anchored_n_bp(n_bp)
+            if target_length_nm is not None:
+                raise ValueError("target_length_nm cannot be used with an anchored curve (its length is fixed by n_bp).")
+            return self.bezier_curve.sample(n_points=n_points, uniform_arclength=True, closed_endpoint=True)
         return self.bezier_curve.to_mdna_control_points(
             n_points=n_points,
             n_bp=n_bp,
@@ -112,16 +127,87 @@ class KnotResult:
         warn_on_clash: bool = True,
     ) -> Any:
         """Build an ``mdna.Nucleic`` circular DNA structure along this minimized knot."""
+        preserve = self.anchor_fit is not None
+        if preserve:
+            self._check_anchored_n_bp(len(sequence) if sequence is not None else n_bp)
+            n_bp = self.anchor_fit.n_bp if sequence is None else None
         return build_mdna_nucleic(
             self.bezier_curve,
             sequence=sequence,
             n_bp=n_bp,
+            preserve_position=preserve,
             dLk=dLk,
             bp_per_turn=bp_per_turn,
             n_control_points=n_control_points,
             exvol_rad=exvol_rad,
             min_clearance_nm=min_clearance_nm,
             warn_on_clash=warn_on_clash,
+        )
+
+    def _check_anchored_n_bp(self, n_bp: Optional[int]) -> None:
+        fit_n = self.anchor_fit.n_bp
+        if n_bp is not None and int(n_bp) != fit_n:
+            raise ValueError(
+                f"This curve was anchored for n_bp={fit_n}; got n_bp={n_bp}. "
+                "Re-run .anchored(...) with the new length or sequence."
+            )
+
+    def anchored(
+        self,
+        anchors: Union[AnchorLike, Iterable[AnchorLike]],
+        *,
+        n_bp: Optional[int] = None,
+        sequence: Optional[str] = None,
+        exvol_rad: float = 2.0,
+        min_clearance_nm: Optional[float] = None,
+        verify_topology: bool = True,
+        **fit_kwargs: Any,
+    ) -> "KnotResult":
+        """Return a copy whose DNA axis passes through fixed points (nm).
+
+        Args:
+            anchors: :class:`knotty.Anchor` objects or bare ``(x, y, z)`` triples.
+                ``Anchor(pos, bp=k)`` pins base pair ``k`` (0-based index into
+                ``sequence``) to ``pos``; without ``bp`` any base pair may pass there.
+            n_bp: DNA length. Inferred from ``sequence`` if given; otherwise chosen
+                automatically as the larger of the clash-free size and the size
+                needed for the knot to span the anchors.
+            sequence: Optional sequence, used only to fix ``n_bp = len(sequence)``.
+            exvol_rad, min_clearance_nm: Clash-free auto-sizing (see :func:`recommend_n_bp`).
+            verify_topology: Re-check the Alexander polynomial on the anchored curve.
+            **fit_kwargs: Passed to :func:`knotty.anchor_curve` (``tol_nm``, ``max_iter``, ...).
+        """
+        if sequence is not None:
+            if n_bp is not None and int(n_bp) != len(sequence):
+                raise ValueError(f"n_bp={n_bp} does not match len(sequence)={len(sequence)}.")
+            n_bp = len(sequence)
+        anchor_list = as_anchors(anchors)
+        if n_bp is None:
+            n_bp = max(
+                self.recommended_n_bp(exvol_rad=exvol_rad, min_clearance_nm=min_clearance_nm),
+                recommend_n_bp_for_anchors(self.bezier_curve, anchor_list),
+            )
+        fit = anchor_curve(self.bezier_curve, anchor_list, int(n_bp), **fit_kwargs)
+
+        curve = fit.curve
+        pts = curve.sample(
+            n_points=max(len(self.final_points), 4 * curve.n_segments),
+            uniform_arclength=True,
+            closed_endpoint=False,
+        )
+        final_alex = alexander_polynomial_from_polygon(pts) if verify_topology else None
+        ref = self.initial_alexander if self.initial_alexander is not None else self.final_alexander
+        topo_ok = (final_alex == ref) if (verify_topology and ref is not None) else None
+        return dataclasses.replace(
+            self,
+            bezier_curve=curve,
+            final_points=pts,
+            final_energy=mobius_energy(pts),
+            final_alexander=final_alex if verify_topology else self.final_alexander,
+            topology_verified=topo_ok if verify_topology else self.topology_verified,
+            writhe=gauss_writhe(pts),
+            ropelength_proxy=ropelength_estimate(pts),
+            anchor_fit=fit,
         )
 
     def summary(self) -> str:
@@ -138,6 +224,15 @@ class KnotResult:
             f"  Ropelength proxy:     {self.ropelength_proxy:.2f}",
             f"  Recommended n_bp:     >= {rec_bp_bare} bp (bare DNA) | >= {rec_bp_ev2} bp (mdna exvol_rad=2.0 nm)",
         ]
+        fit = self.anchor_fit
+        if fit is not None:
+            lines.append(
+                f"  Anchored:             n_bp={fit.n_bp}, max residual {fit.max_residual_nm:.3f} nm, "
+                f"clearance {fit.clearance_nm:.2f} nm, {'deformed' if fit.deformed else 'rigid placement'}"
+            )
+            for a, b, r in zip(fit.anchors, fit.bp_indices, fit.residuals_nm, strict=True):
+                pos = ", ".join(f"{v:g}" for v in a.position)
+                lines.append(f"    bp {int(b):>5d} -> ({pos}) nm  [{'fixed bp' if a.bp is not None else 'free'}]  |r| = {r:.3f} nm")
         return "\n".join(lines)
 
     def plot(self, show_initial: bool = False, ax: Any = None) -> Tuple[Any, Any]:
@@ -153,7 +248,11 @@ class KnotResult:
         pts = self.bezier_curve.sample(300, uniform_arclength=True, closed_endpoint=True)
         ax.plot(pts[:, 0], pts[:, 1], pts[:, 2], lw=2.5, label=f"{self.descriptor} (E={self.final_energy:.1f})")
 
-        if show_initial:
+        if self.anchor_fit is not None:
+            a = self.anchor_fit.positions
+            ax.scatter(a[:, 0], a[:, 1], a[:, 2], s=60, c="red", marker="o", depthshade=False, label="Anchors")
+
+        if show_initial and self.anchor_fit is None:
             p0 = np.vstack([self.initial_points, self.initial_points[0:1]])
             ax.plot(p0[:, 0], p0[:, 1], p0[:, 2], "--", alpha=0.45, lw=1.2, label=f"Initial (E={self.initial_energy:.1f})")
 
@@ -276,14 +375,25 @@ def control_points(
     target_length_nm: Optional[float] = None,
     minimize: bool = True,
     max_iter: int = 300,
+    anchors: Optional[Union[AnchorLike, Iterable[AnchorLike]]] = None,
     **kwargs: Any,
 ) -> np.ndarray:
     """Drop-in control-point factory compatible with ``mdna.make(control_points=..., circular=True)``.
 
     Returns a closed ``(n_points, 3)`` NumPy array (with ``pts[-1] == pts[0]``)
     sampled uniformly by arc length along the Mobius-minimized cubic Bezier knot.
+
+    With ``anchors`` the points are in absolute nm coordinates passing through
+    the anchors, and ``pts[0]`` is base pair 0. Pass the same ``n_bp`` (or the
+    sequence) to ``mdna.make``. If ``n_bp`` is omitted it is chosen
+    automatically; read it back as ``round(arc length / 0.34)``, or use
+    :func:`make_dna` / :meth:`KnotResult.anchored` to avoid that step.
     """
     res = generate(descriptor, minimize=minimize, max_iter=max_iter, **kwargs)
+    if anchors is not None:
+        if target_length_nm is not None:
+            raise ValueError("Use n_bp (not target_length_nm) together with anchors.")
+        res = res.anchored(anchors, n_bp=n_bp)
     return res.to_mdna_points(n_points=n_points, n_bp=n_bp, target_length_nm=target_length_nm)
 
 
@@ -299,10 +409,22 @@ def make_dna(
     exvol_rad: float = 2.0,
     min_clearance_nm: Optional[float] = None,
     max_iter: int = 300,
+    anchors: Optional[Union[AnchorLike, Iterable[AnchorLike]]] = None,
+    anchor_kwargs: Optional[dict] = None,
     **kwargs: Any,
 ) -> Any:
-    """One-line drop-in generator that returns a circular ``mdna.Nucleic`` DNA knot."""
+    """One-line drop-in generator that returns a circular ``mdna.Nucleic`` DNA knot.
+
+    ``anchors`` (``knotty.Anchor`` or ``(x, y, z)`` in nm) forces the DNA axis
+    through fixed points, e.g. a protein binding site. ``Anchor(pos, bp=k)`` pins
+    base pair ``k`` of ``sequence``. ``anchor_kwargs`` go to :func:`knotty.anchor_curve`.
+    """
     res = generate(descriptor, minimize=minimize_mobius_curve, max_iter=max_iter, **kwargs)
+    if anchors is not None:
+        res = res.anchored(
+            anchors, n_bp=n_bp, sequence=sequence, exvol_rad=exvol_rad,
+            min_clearance_nm=min_clearance_nm, **(anchor_kwargs or {}),
+        )
     return res.to_mdna(
         sequence=sequence,
         n_bp=n_bp,

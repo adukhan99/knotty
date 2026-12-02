@@ -77,6 +77,7 @@ def build_mdna_nucleic(
     exvol_rad: float = 2.0,
     min_clearance_nm: Optional[float] = None,
     warn_on_clash: bool = True,
+    preserve_position: bool = False,
 ) -> Any:
     """Construct an ``mdna.Nucleic`` circular DNA knot directly from a ``ClosedBezierCurve``.
 
@@ -99,6 +100,9 @@ def build_mdna_nucleic(
             ``2 * exvol_rad + 0.5``.
         warn_on_clash: If True, emit a ``UserWarning`` when the chosen ``n_bp``
             results in strand-strand clearance below ``2.0 nm``.
+        preserve_position: If True, ``curve`` is already at its physical length in
+            absolute nm coordinates (e.g. an anchored curve) and is sampled as-is
+            instead of being re-centred and rescaled.
 
     Returns:
         ``mdna.Nucleic`` instance representing the circular knotted DNA.
@@ -133,7 +137,10 @@ def build_mdna_nucleic(
             )
 
     n_pts = max(int(n_control_points), 64)
-    ctrl = curve.to_mdna_control_points(n_points=n_pts, n_bp=target_n_bp)
+    if preserve_position:
+        ctrl = curve.sample(n_points=n_pts, uniform_arclength=True, closed_endpoint=True)
+    else:
+        ctrl = curve.to_mdna_control_points(n_points=n_pts, n_bp=target_n_bp)
 
     return mdna.make(
         sequence=sequence,

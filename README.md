@@ -38,6 +38,16 @@ dna.minimize(simple=True, exvol_rad=2.0, endpoints_fixed=False)
 dna.save_pdb("square_knot")
 ```
 
+### Pass through fixed points (e.g. a bound protein)
+
+```python
+import knotty
+from knotty import Anchor
+
+# Base pair 120 of your sequence sits at (3, 14, 3) nm; topology is preserved
+dna = knotty.make_dna("3_1", sequence=my_seq, anchors=[Anchor((3, 14, 3), bp=120)])
+```
+
 ### Arbitrary descriptors & Bézier inspection
 
 ```python
@@ -55,7 +65,7 @@ segs = res.bezier_segments  # (M, 4, 3) C^2 cubic Bézier control points
 |-------|---------------|
 | [Knot Descriptors](docs/descriptors.md) | Every supported knot notation (names, torus, braids, PD, DT, Gauss, rational, mirrors, connected sums) |
 | [Bézier Curves, Möbius Pre-Minimization & Invariants](docs/mobius-and-bezier.md) | 3D embedding engines, $C^2$ Bézier math, Möbius + WLC bending optimization, collision guard, and Alexander polynomial verification |
-| [MDNA Integration](docs/mdna-integration.md) | Drop-in control points, `exvol_rad` / `EVBeads` clash-free sizing, `dLk`, `Shapes.knot`, and MC minimization |
+| [MDNA Integration](docs/mdna-integration.md) | Drop-in control points, fixed-point anchors, `exvol_rad` / `EVBeads` clash-free sizing, `dLk`, `Shapes.knot`, and MC minimization |
 | [API & CLI Reference](docs/api-and-cli.md) | Public Python API (`generate`, `KnotResult`, `ClosedBezierCurve`, invariants) and `knotty` CLI commands |
 
 ## License

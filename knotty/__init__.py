@@ -1,5 +1,6 @@
 """knotty: Drop-in arbitrary DNA knot generator & Mobius-energy pre-minimizer for MDNA."""
 
+from .anchors import Anchor, AnchorFit, anchor_curve, recommend_n_bp_for_anchors
 from .api import KnotResult, control_points, generate, make_dna
 from .bezier import ClosedBezierCurve
 from .descriptors import (
@@ -39,6 +40,11 @@ __all__ = [
     "register_with_mdna",
     "recommend_n_bp",
     "KnotResult",
+    # Positional anchors (fixed points)
+    "Anchor",
+    "AnchorFit",
+    "anchor_curve",
+    "recommend_n_bp_for_anchors",
     # Curve & optimization
     "ClosedBezierCurve",
     "MinimizationResult",

@@ -26,6 +26,12 @@ Drop-in control-point generator returning a closed `(n_points, 3)` array (`pts[-
 
 One-line circular DNA knot builder returning an `mdna.Nucleic` object.
 
+`make_dna` and `control_points` also accept `anchors=[...]`: `knotty.Anchor((x, y, z), bp=None)` objects or bare `(x, y, z)` triples in nm that the DNA axis must pass through. `make_dna` also accepts `anchor_kwargs={...}` for `anchor_curve`. See [Fixed Points](mdna-integration.md#fixed-points-anchoring-the-knot-to-a-protein-or-anything-else).
+
+### `knotty.anchor_curve(curve, anchors, n_bp, *, tol_nm=0.05, max_iter=1500, ...) -> AnchorFit`
+
+Low-level fitter behind `KnotResult.anchored`. It places, and if needed deforms, a curve so base pairs sit on the anchors. Returns `AnchorFit` with `.curve` (absolute nm, bp 0 at `u = 0`), `.n_bp`, `.bp_indices`, `.residuals_nm`, `.max_residual_nm`, `.clearance_nm`, `.deformed`. `knotty.recommend_n_bp_for_anchors(curve, anchors)` gives the smallest `n_bp` at which the knot spans the anchors.
+
 ### `knotty.register_with_mdna() -> None`
 
 Attaches `knotty.control_points` as `mdna.Shapes.knot`.
@@ -47,6 +53,7 @@ Returned by `knotty.generate()`:
 - `.clearance_nm(n_bp)` — Minimum tube diameter (nm) when scaled to `n_bp`
 - `.to_mdna_points(n_points=200, n_bp=None)` — Closed control points for `mdna.make`
 - `.to_mdna(**kwargs)` — Build `mdna.Nucleic` directly
+- `.anchored(anchors, *, n_bp=None, sequence=None, **fit_kwargs)` — Copy whose DNA axis passes through fixed points; exports then keep absolute position (`.anchor_fit` holds diagnostics)
 - `.summary()` — Formatted diagnostic report
 - `.plot(show_initial=False, ax=None)` — 3D matplotlib visualization
 
@@ -90,4 +97,7 @@ knotty generate "3_1 # -3_1" --out-npy square_knot.npy --plot square_knot.png
 
 # Build circular DNA via mdna and save directly to PDB
 knotty generate "8_19" --out-pdb knot_8_19.pdb --dLk 0
+
+# Force base pair 120 through (3, 14, 3) nm and let any base pair pass (10, 5, 0) nm
+knotty generate "3_1" --anchor 3,14,3@120 --anchor 10,5,0 --n-bp 400 --out-pdb anchored.pdb
 ```

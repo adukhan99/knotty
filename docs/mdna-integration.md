@@ -49,6 +49,50 @@ pts = mdna.Shapes.knot("6_2", n_bp=350)
 dna = mdna.make(n_bp=350, control_points=pts, circular=True, dLk=0)
 ```
 
+## Fixed Points: Anchoring the Knot to a Protein (or Anything Else)
+
+By default knotty returns a centred curve, because Möbius energy has no preferred position or size. If the DNA must reach a known place, such as a protein at `(3, 14, 3)` nm, pass **anchors**. The curve is then built in absolute nanometre coordinates at its physical length `n_bp × 0.34 nm`, and the DNA helical axis passes through every anchor.
+
+```python
+import knotty
+from knotty import Anchor
+
+# Pass through (3, 14, 3) nm at whichever base pair fits best
+dna = knotty.make_dna("3_1", anchors=[(3, 14, 3)])
+
+# Put base pair 120 of *your* sequence (0-based) on the protein
+seq = "GATTACA..."  # your 400-bp construct
+dna = knotty.make_dna("3_1", sequence=seq, anchors=[Anchor((3, 14, 3), bp=120)], dLk=0)
+
+# Several sites, mixing indexed and free anchors
+dna = knotty.make_dna(
+    "4_1",
+    anchors=[Anchor((3, 14, 3), bp=120), Anchor((20, -4, 10), bp=250), (0, 0, -12)],
+)
+```
+
+Or keep the intermediate result to inspect the fit:
+
+```python
+res = knotty.generate("3_1").anchored([Anchor((3, 14, 3), bp=120)], sequence=seq)
+print(res.summary())          # per-anchor base pair, residual, clearance, rigid/deformed
+res.anchor_fit.bp_indices     # base pair chosen for each anchor (free anchors included)
+dna = res.to_mdna(sequence=seq, dLk=0)
+pts = res.to_mdna_points()    # raw control points; pts[0] is base pair 0
+```
+
+**How it works.**
+1. **Rigid placement.** knotty first searches over rotations, translations, and which base pair is bp 0. It never mirrors the curve, so chirality is preserved. With one anchor, or two indexed anchors that are geometrically compatible, this is exact and leaves the Möbius-minimized shape untouched.
+2. **Constrained deformation**, only when rigid placement can't meet every anchor. L-BFGS minimizes Möbius + WLC bending energy plus an anchor penalty on each base pair's true arc-length position. Total length is held exactly, so base-pair spacing stays at 0.34 nm. The continuous strand-crossing guard stays on throughout, so the knot type cannot change, and the Alexander polynomial is re-checked afterwards.
+
+**Sizing.** If `n_bp`/`sequence` is omitted, knotty picks the larger of two sizes: the clash-free size and the size at which the knot naturally spans the anchors. Anchors that cannot be reached raise `ValueError`. That happens when indexed anchors are farther apart than the DNA between them, or when any two anchors are more than half the loop apart. If the anchors are reachable only by squeezing the knot, you get a `UserWarning` reporting the residual and clearance; increase `n_bp`.
+
+**Accuracy and units.** Anchors are met to `tol_nm=0.05` nm on the knotty curve. In the final mdna structure, `dna.frames[bp, 0, 0, :]` lands within about 0.1–0.2 nm, because mdna re-spaces base pairs along its own spline. Anchors are in **nm**, the frame of `dna.frames`. PDB files written by mdna are in Å, so divide PDB coordinates by 10.
+
+**What anchors do *not* do.** An anchor puts the DNA *axis* on a point. It does not keep the rest of the knot out of the protein's volume. To make the DNA wrap a protein surface rather than pierce its centre, place the anchor at the binding site on the protein surface, not at the protein's centre of mass.
+
+CLI: `knotty generate 3_1 --anchor 3,14,3@120 --anchor 10,5,0 --sequence GATT... --out-pdb knot.pdb`
+
 ## Clash-Free Sizing & `mdna.minimize(exvol_rad=...)`
 
 In `mdna`'s PMCpy Monte Carlo engine (`EVBeads`), `exvol_rad` is the excluded-volume bead **radius**, so the enforced center-to-center exclusion distance is:

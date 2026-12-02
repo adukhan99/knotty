@@ -8,8 +8,21 @@ from pathlib import Path
 
 import numpy as np
 
+from .anchors import Anchor
 from .api import generate
 from .tables import list_builtin_knots
+
+
+def _parse_anchor(text: str) -> Anchor:
+    """Parse ``'x,y,z'`` or ``'x,y,z@bp'`` (nm, 0-based base pair)."""
+    pos, _, bp = text.partition("@")
+    try:
+        xyz = [float(v) for v in pos.replace(" ", "").split(",")]
+        if len(xyz) != 3:
+            raise ValueError
+        return Anchor(tuple(xyz), bp=int(bp) if bp.strip() else None)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Anchor must look like 'x,y,z' or 'x,y,z@bp' (nm), got {text!r}.") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,6 +39,11 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--no-minimize", action="store_true", help="Skip Mobius energy minimization.")
     p_gen.add_argument("--max-iter", type=int, default=300, help="Max Mobius optimization iterations.")
     p_gen.add_argument("--n-bp", type=int, default=None, help="Target number of DNA base pairs (auto if omitted).")
+    p_gen.add_argument(
+        "--anchor", type=_parse_anchor, action="append", default=None, metavar="X,Y,Z[@BP]",
+        help="Fixed point (nm) the DNA axis must pass through; '@BP' pins a 0-based base pair. Repeatable.",
+    )
+    p_gen.add_argument("--sequence", type=str, default=None, help="DNA sequence for --out-pdb (sets n_bp).")
     p_gen.add_argument("--dLk", type=int, default=0, help="Target delta linking number for mdna.")
     p_gen.add_argument("--n-points", type=int, default=200, help="Number of exported control points.")
     p_gen.add_argument("--out-npy", type=Path, default=None, help="Save closed control points to .npy file.")
@@ -46,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
             minimize=not args.no_minimize,
             max_iter=args.max_iter,
         )
+        if args.anchor:
+            res = res.anchored(args.anchor, n_bp=args.n_bp, sequence=args.sequence)
         print(res.summary())
 
         if args.out_npy is not None:
@@ -55,7 +75,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.out_pdb is not None:
             stem = args.out_pdb[:-4] if args.out_pdb.endswith(".pdb") else args.out_pdb
-            dna = res.to_mdna(n_bp=args.n_bp, dLk=args.dLk, n_control_points=args.n_points)
+            dna = res.to_mdna(
+                sequence=args.sequence,
+                n_bp=None if args.sequence else args.n_bp,
+                dLk=args.dLk,
+                n_control_points=args.n_points,
+            )
             dna.save_pdb(filename=stem)
             print(f"Saved DNA knot ({dna.n_bp} bp) -> {stem}.pdb")
 
