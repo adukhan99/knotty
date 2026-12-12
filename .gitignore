@@ -9,3 +9,6 @@ external/
 *.pdb
 *.h5
 *.png
+
+# scratch knot outputs
+knots/
